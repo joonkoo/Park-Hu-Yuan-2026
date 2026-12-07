@@ -1,0 +1,346 @@
+---
+title: "Comparison of intact or energy-spectra-equalized (sfeq) images (with diferent stimulus durations)"
+author: "Joonkoo Park & Shimin Hu"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+rm(list = ls())
+Sys.setenv("VROOM_CONNECTION_SIZE" = "1000000")
+
+library(tidyverse)
+library(readxl)
+library(plotrix)
+library(lmerTest)
+library(psycho)
+library(rstatix)
+library(ggpubr)
+library(quickpsy)
+library(DescTools)
+library(data.table)
+library(readr) 
+library(dplyr)
+library(emmeans)
+library(bayestestR)
+library(BayesFactor)
+library(MixedPsy)
+
+# default figure dimension
+knitr::opts_chunk$set(fig.width=2, fig.height=1.5) 
+
+# set default theme and font size
+theme_set(theme_bw(base_size = 8))
+
+# SHOULD POINT TO https://osf.io/kce2f/files/osfstorage
+rootpath = "/Users/joonkoo/Dropbox/Projects/BehSFEQ"
+
+```
+
+## Load data into a data frame
+
+```{r echo = FALSE, warning=FALSE, message=FALSE, fig.height = 2, fig.width = 3}
+
+# Define the file path
+df_file_path <- file.path(rootpath,"Data_Shimin1/df.rds")
+df <- readRDS(df_file_path)
+
+```
+
+## Clean up the data frame
+
+```{r echo = FALSE, fig.height = 2.5, fig.width = 5}
+
+df_clean <- df %>%
+  dplyr::select(isSFEQ, participant, blockLoop.thisN, trialLoop.thisN, logN, logSz, logSp, probeDur
+, key_resp.keys, key_resp.rt) %>%
+  group_by(blockLoop.thisN, trialLoop.thisN) %>%
+  fill(logN, logSz, logSp, probeDur) %>%
+  ungroup() %>%
+  filter(!is.na(key_resp.rt)) %>%
+  # filter(!participant %in% c(4032,4035)) %>%
+  mutate(isSFEQ = as.factor(isSFEQ)) %>%
+  mutate(More = case_when(key_resp.keys == "1" | key_resp.keys == "num_1" ~ 0, key_resp.keys == "2" | key_resp.keys == "num_2" ~ 1)) %>%
+  mutate(N = round(2 ^ logN)) %>%
+  mutate(logrt = log(key_resp.rt)) %>%
+  mutate(isLong = as.factor(ifelse(probeDur == 30, 1, 0)))
+
+```
+
+## Fit individual psychometric curve across ALL TRIALS for outlier detection
+
+```{r echo = FALSE, fig.height = 2.5, fig.width = 5}
+
+# A note on degrees of freedom for the quickpsy model
+# 7 probe levels × 2 response types = 14 unique stimulus-response pairs
+# Parameters: threshold, slope, lapse rate = 3
+# Thus, my d.f. is 14 - 3 = 11
+
+fit <- quickpsy(df_clean, logN, More, grouping = .("participant","isSFEQ","isLong"), lapses = 0.02, bootstrap = "none")
+
+# plotcurves(fit)
+
+params <- fit$par %>%
+  spread(parn, par) %>% 
+  mutate(xpred_75 = qnorm(.75,p1,p2)) %>%
+  mutate(jnd = (xpred_75 - p1)) %>%
+  mutate(w = jnd/p1) %>%
+  mutate(logw = log(w))
+
+# Using w
+Q1 <- quantile(params$w, .25)
+Q3 <- quantile(params$w, .75)
+IQR <- IQR(params$w)
+outliers <- unique( params$participant[abs(params$w) > Q3 + 1.5*IQR] )
+
+df_no_outliers <- df_clean %>%
+  filter(!participant %in% outliers)
+
+```
+
+## Compute PSE, JND and Weber fraction (at the individual level)
+
+```{r echo = FALSE, fig.height = 2, fig.width = 3.5}
+
+fit <- quickpsy(df_no_outliers, logN, More, grouping = .("participant","isSFEQ","isLong"), lapses = 0.02, bootstrap = "none")
+
+# # The same analysis but allowing free lapse rate between 0 and 2%
+# x_min <- min(df_no_outliers$logN, na.rm = TRUE)
+# x_max <- max(df_no_outliers$logN, na.rm = TRUE)
+# fit <- quickpsy(df_no_outliers, logN, More, grouping = .("participant","isSFEQ","isLong"), lapses = TRUE, bootstrap = "none", parini = list(
+#     c(x_min, x_max),           # p1: threshold bounds (min and max of x)
+#     c(0.001, x_max - x_min),   # p2: slope/SD bounds (positive, scaled to x range)
+#     c(0, 0.02)                 # p3: lapse rate bounds
+#   ))
+
+# plotcurves(fit, color = probeDur)
+
+params <- fit$par %>%
+  spread(parn, par) %>% 
+  mutate(xpred_75 = qnorm(.75,p1,p2)) %>%
+  mutate(jnd = (xpred_75 - p1)) %>%
+  mutate(w = jnd/p1) %>%
+  mutate(logw = log(w))
+
+#########################
+# Group by isSFEQ first
+# Step 1: Compute the average `jnd` grouped by `isSFEQ` and `isLong`
+avg_jnd <- params %>%
+  group_by(isSFEQ, isLong) %>%
+  summarise(
+    avg_jnd = mean(jnd, na.rm = TRUE),
+    sem_jnd = sd(jnd, na.rm = TRUE) / sqrt(sum(!is.na(jnd))),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    isSFEQ = factor(ifelse(isSFEQ == 1, "SFEQ", "Intact")),
+    isLong = factor(ifelse(isLong == 1, "500 ms", "50 ms"))
+  )
+
+# Step 2: Create the grouped bar plot
+dodge_width <- 0.7
+
+ggplot(avg_jnd, aes(x = isSFEQ, y = avg_jnd, fill = isLong)) +
+  geom_bar(
+    stat = "identity",
+    position = position_dodge(width = dodge_width),
+    width = 0.6
+  ) +
+  geom_errorbar(
+    aes(
+      ymin = avg_jnd - sem_jnd,
+      ymax = avg_jnd + sem_jnd
+    ),
+    width = 0.2,
+    position = position_dodge(width = dodge_width)
+  ) +
+  labs(
+    x = NULL,
+    y = "Average JND",
+    fill = "Duration"
+  ) +
+  theme_minimal() +
+  scale_fill_brewer(palette = "Set1") + 
+  theme(
+    legend.title = element_text(size = 10),
+    legend.text  = element_text(size = 9),
+    legend.key.size = unit(0.25, "cm")
+  ) + 
+  scale_y_continuous(limits = c(0, 0.4))
+
+```
+
+
+## Compute PSE, JND and Weber fraction
+
+```{r echo = FALSE, fig.height = 2, fig.width = 3.5}
+
+fitAggregate <- quickpsy(df_no_outliers, logN, More, grouping = .("isSFEQ","isLong"), lapses = 0.02, bootstrap = "none")
+
+plotcurves(fitAggregate, color = isSFEQ)
+
+paramsAggregate <- fitAggregate$par %>%
+  spread(parn, par) %>% 
+  mutate(xpred_75 = qnorm(.75,p1,p2)) %>%
+  mutate(jnd = (xpred_75 - p1)) %>%
+  mutate(w = jnd/p1) %>%
+  mutate(logw = log(w))
+
+```
+
+## Run GLMs on JND (threshold)
+
+```{r, fig.height = 2, fig.width = 3}
+
+params_no_outliers <- params %>%
+  filter(!participant %in% outliers)
+
+res <- lmer(jnd ~ isLong * isSFEQ + (1|participant), data=params_no_outliers)
+anova(res)
+summary(res)
+
+# Use estimated marginal means to compute effect sizes
+# Using sigma = sigma(res) (Residual SD) as it's a within-subjects design
+emm <- emmeans(res, ~ isLong | isSFEQ)
+con <- contrast(emm, "pairwise")
+satt_df <- summary(con)$df[1]
+eff_size(emm, sigma = sigma(res), edf = df.residual(res)) # total residual degrees of freedom
+eff_size(emm, sigma = sigma(res), edf = satt_df) # Sattertwhaite degrees of freedom
+
+# Bayes Factor
+con_df <- as.data.frame(summary(con))
+con_df$BF10 <- mapply(function(t_val, df_val) {
+  exp(ttest.tstat(t = t_val, n1 = df_val + 1, rscale = 0.707)$bf)
+}, t_val = con_df$t.ratio, df_val = con_df$df)
+con_df$BF01 <- 1 / con_df$BF10
+print(con_df[, c("isSFEQ", "contrast", "estimate", "t.ratio", "df", "p.value", "BF10", "BF01")])
+con_df %>%
+  mutate(across(c(BF10, BF01), ~ formatC(.x, format = "g", digits = 3)))
+
+
+```
+
+
+## Run GLMs on PSE
+
+```{r, fig.height = 2, fig.width = 3}
+
+params_no_outliers <- params %>%
+  filter(!participant %in% outliers)
+
+res <- lmer(p1 ~ isLong * isSFEQ + (1|participant), data=params_no_outliers)
+anova(res)
+summary(res)
+
+```
+
+
+## Run GLMs on RT
+
+```{r echo = FALSE, fig.height = 2, fig.width = 3}
+
+df_no_outliers_rt <- df_no_outliers %>%
+  group_by(participant,isLong,isSFEQ) %>% 
+  summarise(median_rt = median(key_resp.rt), .groups = 'drop')
+
+res <- lmer(median_rt ~ isLong * isSFEQ + (1|participant), data=df_no_outliers_rt)
+
+anova(res)
+summary(res)
+
+
+```
+
+## Psychometric modeling fitting logN together with logSz and logSp as covariates
+
+```{r echo = FALSE, fig.height = 2, fig.width = 3.5}
+
+# Center N, Sz, Sp variables
+df_no_outliers <- df_no_outliers %>%
+  mutate(
+    logNc = logN - median(logN),
+    logSzc = logSz - median(logSz),
+    logSpc = logSp - median(logSp),
+    )
+
+m_probit <- glmer(
+  More ~ logNc * isLong * isSFEQ + logSzc + logSpc +
+    (1 + logNc | participant),
+  data    = df_no_outliers,
+  family  = binomial(link = "probit"),
+  control = glmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))
+)
+
+summary(m_probit)
+
+# Help from Gemini
+# 1. Extract condition-specific intercepts (at logN = 0, logSz & logSp at means)
+emm_int <- emmeans(m_probit, ~ isLong * isSFEQ, at = list(logN = 0))
+int_df  <- as.data.frame(emm_int)
+
+# 2. Extract condition-specific slopes for logN
+emm_slp <- emtrends(m_probit, ~ isLong * isSFEQ, var = "logNc")
+slp_df  <- as.data.frame(emm_slp)
+
+# 3. Combine into PSE and JND estimates per 2x2 cell
+z75 <- qnorm(0.75) # 0.6744898
+
+psy_table <- data.frame(
+  isLong   = int_df$isLong,
+  isSFEQ   = int_df$isSFEQ,
+  Beta0    = int_df$emmean,
+  Beta0_SE = int_df$SE,
+  Slope    = slp_df$logNc.trend,
+  Slope_SE = slp_df$SE
+) %>%
+  mutate(
+    PSE       = -Beta0 / Slope,
+    JND       = z75 / Slope,
+    # Delta-method SE and 95% CI for JND (since JND = 0.6745 / Slope)
+    JND_SE    = (z75 / (Slope^2)) * Slope_SE,
+    JND_lower = JND - 1.96 * JND_SE,
+    JND_upper = JND + 1.96 * JND_SE
+  )
+
+print(psy_table)
+
+# Plot the JND's
+foo <- psy_table %>%
+  mutate(
+    isSFEQ = factor(ifelse(isSFEQ == 1, "SFEQ", "Intact")),
+    isLong = factor(ifelse(isLong == 1, "500 ms", "50 ms"))
+  )
+
+# Step 2: Create the grouped bar plot
+dodge_width <- 0.7
+
+ggplot(foo, aes(x = isSFEQ, y = JND, fill = isLong)) +
+  geom_bar(
+    stat = "identity",
+    position = position_dodge(width = dodge_width),
+    width = 0.6
+  ) +
+  geom_errorbar(
+    aes(
+      ymin = JND_lower,
+      ymax = JND_upper
+    ),
+    width = 0.2,
+    position = position_dodge(width = dodge_width)
+  ) +
+  labs(
+    x = NULL,
+    y = "Average JND",
+    fill = "Duration"
+  ) +
+  theme_minimal() +
+  scale_fill_brewer(palette = "Set1") + 
+  theme(
+    legend.title = element_text(size = 10),
+    legend.text  = element_text(size = 9),
+    legend.key.size = unit(0.25, "cm")
+  ) + 
+  scale_y_continuous(limits = c(0, 0.4))
+
+```
