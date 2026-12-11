@@ -6,8 +6,10 @@ clear; close all;
 
 set(0,'defaultAxesFontSize',8);
 
-% rootdir = [FIGSHARE_Stimuli in https://doi.org/10.6084/m9.figshare.33314925]
-% currdir = [CURRENT WORKING DIRECTORY]
+% [FIGSHARE_Stimuli in https://doi.org/10.6084/m9.figshare.33314925]
+rootdir = "/Users/joonkoo/Library/CloudStorage/Dropbox/ExpScripts/EEGnumsf/stim";
+% [CURRENT WORKING DIRECTORY]
+currdir = "/Users/joonkoo/Library/CloudStorage/Dropbox/Projects/02-SFEQ/scripts/PLoS-R1";
 
 addpath(currdir);
 
